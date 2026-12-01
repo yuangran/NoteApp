@@ -27,13 +27,18 @@ from flask import (
 )
 
 # --- Configuration ------------------------------------------------------------
-# All configuration comes from the environment (set in docker-compose.yml).
+# All configuration comes from the environment. docker-compose.yml only names the
+# secrets; their values live in .env, which Git never sees.
+# Flaw #12 fix (secret in Git history): no default value for any of the three
+# secrets. The old values are still readable in git history, so they were
+# rotated, not deleted - and if a variable is missing the app now refuses to
+# start (KeyError) instead of quietly falling back to a value anyone can read.
 DB_HOST = os.environ.get("DB_HOST", "db")
 DB_NAME = os.environ.get("DB_NAME", "notesapp")
 DB_USER = os.environ.get("DB_USER", "notesapp")
-DB_PASSWORD = os.environ.get("POSTGRES_PASSWORD", "notesapp_pg_pw_2024")
-JWT_SECRET = os.environ["JWT_SECRET"]  # required; no weak default
-SECRET_KEY = os.environ.get("SECRET_KEY", "dev-session-key")
+DB_PASSWORD = os.environ["POSTGRES_PASSWORD"]
+JWT_SECRET = os.environ["JWT_SECRET"]
+SECRET_KEY = os.environ["SECRET_KEY"]
 
 app = Flask(__name__)
 app.secret_key = SECRET_KEY

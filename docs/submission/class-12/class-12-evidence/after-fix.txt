@@ -1,0 +1,134 @@
+# AFTER FIX - NotesApp flaws #12, #6, #13 closed
+# Date: Tue Dec  1 11:07:52 CET 2026
+# Stack: docker-compose.yml + docker-compose.https.yml, app at https://localhost
+#   Same COMPOSE_FILE override as before-fix.txt: only the tracked files are tested.
+#   New secret values live only in .env and are never printed in this file.
+
+== A. Part 2 - the locks are changed: every old key is refused ===============
+  (app ready: GET /healthz -> HTTP 200)
+
+[1] Database: connect as notesapp with the password from git history
+$ docker compose exec -T web python -c "import psycopg2; psycopg2.connect(host='db', dbname='notesapp', user='notesapp', password='notesapp_pg_pw_2024'); print('OLD PASSWORD STILL WORKS')"
+  Traceback (most recent call last):
+    File "<string>", line 1, in <module>
+    File "/usr/local/lib/python3.11/site-packages/psycopg2/__init__.py", line 122, in connect
+      conn = _connect(dsn, connection_factory=connection_factory, **kwasync)
+             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  psycopg2.OperationalError: connection to server at "db" (172.23.0.2), port 5432 failed: FATAL:  password authentication failed for user "notesapp"
+  
+
+[2] Flask session: sign {user_id: 1, role: admin} with the old SECRET_KEY 'dev-session-key',
+    then GET /admin with only that cookie (no login)
+  forged admin cookie -> HTTP 302 https://localhost/login
+
+[3] JWT: sign a teacher token with the class 7 JWT_SECRET (committed in c8a1731),
+    then GET /api/notes/10 with only that token (jwt/forge_hs256.py)
+  token signed with the class 7 secret -> HTTP 401
+  body: {"error": "unauthorized"}
+
+[names in Git, values only in .env]
+$ git check-ignore -v .env
+  .gitignore:13:.env	.env
+
+$ grep -n -E '^ *(POSTGRES_PASSWORD|JWT_SECRET|SECRET_KEY):' docker-compose.yml
+  8:      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env first}
+  29:      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env first}
+  30:      JWT_SECRET: ${JWT_SECRET:?Set JWT_SECRET in .env first}
+  31:      SECRET_KEY: ${SECRET_KEY:?Set SECRET_KEY in .env first}
+
+$ grep -n -E '^(DB_PASSWORD|JWT_SECRET|SECRET_KEY) =' web/app.py
+  39:DB_PASSWORD = os.environ["POSTGRES_PASSWORD"]
+  40:JWT_SECRET = os.environ["JWT_SECRET"]
+  41:SECRET_KEY = os.environ["SECRET_KEY"]
+
+[the app itself connects with the new password from its environment]
+$ docker compose exec -T web python -c "import os, psycopg2; psycopg2.connect(host='db', dbname='notesapp', user='notesapp', password=os.environ['POSTGRES_PASSWORD']); print('new password: OK')"
+  new password: OK
+
+== B. Part 4 - one small key ================================================
+$ docker compose exec -T web id
+  uid=999(notesapp) gid=999(notesapp) groups=999(notesapp)
+
+$ docker compose exec -T web ls -l /app/config.env /app/backups /var/run/docker.sock /host
+  ls: cannot access '/app/config.env': No such file or directory
+  ls: cannot access '/app/backups': No such file or directory
+  ls: cannot access '/var/run/docker.sock': No such file or directory
+  ls: cannot access '/host': No such file or directory
+
+$ docker compose exec -T web touch /app/newfile
+  touch: cannot touch '/app/newfile': Permission denied
+
+[the one place the app may write: its log, owner only]
+$ docker compose exec -T web ls -ld /var/log/notesapp /var/log/notesapp/app.log
+  drwxr-x--- 1 notesapp notesapp 4096 Dec  1 10:02 /var/log/notesapp
+  -rw-r----- 1 notesapp notesapp  284 Dec  1 10:03 /var/log/notesapp/app.log
+
+[the server process itself (not only exec sessions) runs as uid 999]
+$ docker compose top web
+  SERVICE  #   UID  PID   PPID  C   STIME  TTY  TIME      CMD
+  web      1   999  4208  4183  0   10:02  ?    00:00:00  python app.py
+  web      1   999  4233  4208  0   10:02  ?    00:00:01  /usr/local/bin/python app.py
+
+[published ports: db keeps 5432 inside Docker's network only (before: 0.0.0.0:5432)]
+$ docker compose ps --format 'table {{.Service}}\t{{.Ports}}'
+  SERVICE   PORTS
+  db        5432/tcp
+  nginx     127.0.0.1:80->80/tcp, 127.0.0.1:443->443/tcp
+  web       5000/tcp
+
+== C. Part 4 - no old secret left in the files Git follows =================
+$ git grep -n -e notesapp_pg_pw_2024 -e s3cr3t -e dev-session-key -- ':!docs' ':!jwt/jwt-secrets.txt'
+
+  (no output above = no old value left in code or config)
+
+[the same search over the whole repo only finds records of the dead values:
+ the class 6 cracking wordlist and the class 6/7 reports]
+$ git grep -c -e notesapp_pg_pw_2024 -e s3cr3t -e dev-session-key
+  docs/submission/class-06/NotesApp_JWT_Forgery.md:3
+  docs/submission/class-06/class-06-evidence/part2-crack-and-forge.txt:2
+  docs/submission/class-07/NotesApp_JWT_Fix.md:4
+  docs/submission/class-07/class-07-evidence/proof-forged-tokens.txt:1
+  jwt/jwt-secrets.txt:1
+
+$ git status --short
+   M README.md
+   M docker-compose.yml
+   M docs/submission/README.md
+   M web/Dockerfile
+   M web/app.py
+  ?? .env.example
+  ?? docs/submission/class-12/
+
+== D. Part 4 - the app still does its job ===================================
+[alice (student): log in, open My grades]
+  login -> HTTP 302 -> https://localhost/
+  GET /dashboard: 'My grades' shows 2 grades
+    note   2  Computer Science 10.5
+    note   1  Mathematics      16.2
+
+[prof.turing (teacher): log in, save a grade - note 10 re-saved with its current values]
+  login -> HTTP 302 -> https://localhost/
+  note 10 now: {"class_id": 1, "class_name": "Mathematics", "comment": "Very strong final exam.", "grade": 9.1, "id": 10, "student": "eve", "student_id": 10}
+  POST /grades (with the form's csrf_token) -> HTTP 302 -> https://localhost/teacher
+  note 10 after save: {"class_id": 1, "class_name": "Mathematics", "comment": "Very strong final exam.", "grade": 9.1, "id": 10, "student": "eve", "student_id": 10}
+
+[admin: log in, ping 127.0.0.1 from 'Test the server']
+  login -> HTTP 302 -> https://localhost/
+  POST /admin/ping -> HTTP 200
+    PING 127.0.0.1 (127.0.0.1) 56(84) bytes of data.
+    64 bytes from 127.0.0.1: icmp_seq=1 ttl=64 time=0.059 ms
+    
+    --- 127.0.0.1 ping statistics ---
+    1 packets transmitted, 1 received, 0% packet loss, time 0ms
+    rtt min/avg/max/mdev = 0.059/0.059/0.059/0.000 ms
+
+[the non-root app still writes its log]
+$ docker compose exec -T web tail -n 5 /var/log/notesapp/app.log
+  2026-12-01 10:07:54 login success user=alice role=student
+  2026-12-01 10:07:54 login success user=prof.turing role=teacher
+  2026-12-01 10:07:54 grade write by prof.turing note_id=10
+  2026-12-01 10:07:54 login success user=admin role=admin
+  2026-12-01 10:07:54 admin ping host='127.0.0.1'
+
+  => alice sees grades [x]   teacher saves a grade [x]   admin ping [x]
+     The app never needed root, the open files, or the socket.

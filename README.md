@@ -22,27 +22,35 @@ admin manages users and classes.
 | Class 9: injection fix | [SQL and command injection](docs/submission/class-09/NotesApp_Injection_Fix.md), [PDF](docs/submission/class-09/NotesApp_Injection_Fix.pdf) |
 | Class 10: stored XSS fix | [Escaped grade comments](docs/submission/class-10/NotesApp_Stored_XSS_Fix.md), [PDF](docs/submission/class-10/NotesApp_Stored_XSS_Fix.pdf) |
 | Class 11: CSRF fix | [Per-session CSRF token](docs/submission/class-11/NotesApp_CSRF_Fix.md), [PDF](docs/submission/class-11/NotesApp_CSRF_Fix.pdf) |
+| Class 12: secrets, permissions and Docker | [Rotated secrets and a non-root container](docs/submission/class-12/NotesApp_Secrets_Least_Privilege.md), [PDF](docs/submission/class-12/NotesApp_Secrets_Least_Privilege.pdf) |
 
 Report folders are indexed in [docs/submission/README.md](docs/submission/README.md).
 
 ## Run it
 
 You need Docker with the Compose plugin. Run these commands from the repository root.
-Store a base64-encoded 32-byte AES-GCM key in `.env` as `NOTESAPP_COMMENT_KEY`.
-Reuse the same key on later starts to decrypt the stored comments. `.env` is ignored
-by Git.
 
-If `NOTESAPP_COMMENT_KEY` is not yet configured, generate it once:
-
-```
-python3 -c 'import base64, secrets; print("NOTESAPP_COMMENT_KEY=" + base64.b64encode(secrets.token_bytes(32)).decode())' >> .env
-```
-
-Set a separate 32-byte HMAC key for grade exports. If `NOTESAPP_EXPORT_HMAC_KEY`
-is not yet configured, generate it once:
+All secrets live in `.env`, which Git ignores. [`.env.example`](.env.example) lists
+every name the app needs, without values. Create `.env` from it once, then fill in all
+five values; `docker compose` refuses to start while any of them is empty.
 
 ```
-python3 -c 'import base64, secrets; print("NOTESAPP_EXPORT_HMAC_KEY=" + base64.b64encode(secrets.token_bytes(32)).decode())' >> .env
+cp .env.example .env
+```
+
+`POSTGRES_PASSWORD`, `JWT_SECRET` and `SECRET_KEY` each get their own random value:
+
+```
+python3 -c "import secrets; print(secrets.token_urlsafe(32))"
+```
+
+`NOTESAPP_COMMENT_KEY` (the AES-GCM key for grade comments) and
+`NOTESAPP_EXPORT_HMAC_KEY` (a separate HMAC key for grade exports) are base64-encoded
+32-byte keys. Reuse the same comment key on later starts to decrypt the stored
+comments. Generate each of the two once:
+
+```
+python3 -c 'import base64, secrets; print(base64.b64encode(secrets.token_bytes(32)).decode())'
 ```
 
 Generate the local certificate and start HTTPS using the commands in
@@ -140,8 +148,10 @@ Audit reports:
 
 `verify_jwt` accepts only `HS256` tokens and verifies the signature with a long
 random secret read from `JWT_SECRET`. The app refuses to start if `JWT_SECRET`
-is missing. The compose file supplies the value for this lab; in a real
-deployment the secret comes from a secrets store, never from a committed file.
+is missing. Since Class 12 the value comes from `.env`, which is never committed.
+The value used in Class 7 had been committed to `docker-compose.yml` and pushed, so
+it was replaced (see [Class 12](#class-12-secrets-permissions-and-docker)). In a
+real deployment the secret comes from a secrets store.
 
 Rebuild after changing the secret or the verification code:
 
@@ -151,6 +161,37 @@ docker compose up -d --build
 
 The report and raw evidence are in
 [docs/submission/class-07/](docs/submission/class-07/).
+
+## Class 12: secrets, permissions and Docker
+
+`docker-compose.yml` only names the secrets (`${POSTGRES_PASSWORD}`, `${JWT_SECRET}`,
+`${SECRET_KEY}`); their values live in `.env`. `web/app.py` reads them with
+`os.environ[...]` and has no fallback values. The values committed before Class 12
+are still readable in git history (`git show 9f1e9fe:web/config.py`), so they were
+rotated, not just removed: new random values, and a new password on the database
+itself.
+
+`POSTGRES_PASSWORD` only takes effect when the database volume is first created. To
+change it on an existing volume, put the new value in `.env`, open `psql` in the
+database container and run `\password notesapp` at its prompt (the value then never
+lands in your shell history), then rebuild:
+
+```sh
+docker compose -f docker-compose.yml -f docker-compose.https.yml exec db psql -U notesapp -d notesapp
+docker compose -f docker-compose.yml -f docker-compose.https.yml up -d --build
+```
+
+The web container runs as the unprivileged `notesapp` user and can write only its
+log, `/var/log/notesapp/app.log` (`rw-r-----`). It mounts nothing from the host: no
+Docker socket, no project folder. PostgreSQL publishes no port to the host; the app
+reaches it on Docker's internal network. Check the user with:
+
+```sh
+docker compose -f docker-compose.yml -f docker-compose.https.yml exec web id
+```
+
+It prints `uid=999(notesapp) gid=999(notesapp) groups=999(notesapp)`. The report and
+raw evidence are in [docs/submission/class-12/](docs/submission/class-12/).
 
 ## Reset
 

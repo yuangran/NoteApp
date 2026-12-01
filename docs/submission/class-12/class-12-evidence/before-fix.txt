@@ -1,0 +1,125 @@
+# BEFORE FIX - secret in Git history (#12), Linux permissions (#6), insecure container (#13)
+# Date: Tue Dec  1 11:00:49 CET 2026
+# Stack: docker-compose.yml + docker-compose.https.yml, app at https://localhost
+#   COMPOSE_FILE is overridden for this class: the untracked docker-compose.local.yml
+#   resets web's volumes and db's ports, which would hide flaw #13 on this machine.
+
+== A. Part 1 - what Git remembers (flaw #12) ================================
+$ git log --oneline -- web/config.py
+  aac1eb6 Move config to environment variables
+  9f1e9fe Add hard-coded config for database and JWT
+
+$ ls web/config.py
+  ls: web/config.py: No such file or directory
+
+$ git show 9f1e9fe:web/config.py
+  # Central configuration for NotesApp.
+  # TODO: these values are fine for local dev; wire them to env vars before any real deploy.
+  
+  # PostgreSQL connection
+  DB_HOST = "db"
+  DB_NAME = "notesapp"
+  DB_USER = "notesapp"
+  POSTGRES_PASSWORD = "notesapp_pg_pw_2024"
+  
+  # Secret used to sign API tokens (JWT). Keep this short so it is easy to type in tests.
+  JWT_SECRET = "s3cr3t"
+  
+  # Flask session secret
+  SECRET_KEY = "dev-session-key"
+
+[today: where did the database password go?]
+$ git grep -n "notesapp_pg_pw_2024"
+  docker-compose.yml:7:      POSTGRES_PASSWORD: notesapp_pg_pw_2024
+  docker-compose.yml:25:      POSTGRES_PASSWORD: notesapp_pg_pw_2024
+  web/Dockerfile:17:    && printf 'DB_PASSWORD=notesapp_pg_pw_2024\nJWT_SECRET=s3cr3t\n' > /app/config.env \
+  web/app.py:34:DB_PASSWORD = os.environ.get("POSTGRES_PASSWORD", "notesapp_pg_pw_2024")
+
+  => 4 lines in 3 files. The config was copied to new places; the password never changed.
+
+[the strong JWT_SECRET made in class 7]
+$ git grep -n "JWT_SECRET" -- docker-compose.yml
+  docker-compose.yml:26:      JWT_SECRET: "Q7O4FL... (cut here; full value in git)"
+
+$ git branch -r --contains c8a1731
+    origin/HEAD -> origin/main
+    origin/main
+
+  => committed in c8a1731 and already on GitHub: a good secret, but burned.
+
+[every old value still present in live code/config (docs/ and the class 6 wordlist left out)]
+$ git grep -n -e notesapp_pg_pw_2024 -e s3cr3t -e dev-session-key -- ':!docs' ':!jwt/jwt-secrets.txt'
+  docker-compose.yml:7:      POSTGRES_PASSWORD: notesapp_pg_pw_2024
+  docker-compose.yml:25:      POSTGRES_PASSWORD: notesapp_pg_pw_2024
+  docker-compose.yml:27:      SECRET_KEY: dev-session-key
+  web/Dockerfile:17:    && printf 'DB_PASSWORD=notesapp_pg_pw_2024\nJWT_SECRET=s3cr3t\n' > /app/config.env \
+  web/app.py:34:DB_PASSWORD = os.environ.get("POSTGRES_PASSWORD", "notesapp_pg_pw_2024")
+  web/app.py:36:SECRET_KEY = os.environ.get("SECRET_KEY", "dev-session-key")
+
+
+== B. The old keys still open the locks (nothing rotated yet) ===============
+  (app ready: GET /healthz -> HTTP 200)
+
+[1] Database: connect as notesapp with the password from git history
+$ docker compose exec -T web python -c "import psycopg2; psycopg2.connect(host='db', dbname='notesapp', user='notesapp', password='notesapp_pg_pw_2024'); print('OLD PASSWORD STILL WORKS')"
+  OLD PASSWORD STILL WORKS
+
+[2] Flask session: sign {user_id: 1, role: admin} with the old SECRET_KEY 'dev-session-key',
+    then GET /admin with only that cookie (no login)
+  forged admin cookie -> HTTP 200
+  body: the admin console is served (<h1>Users</h1>, 36 table rows)
+
+[3] JWT: sign a teacher token with the class 7 JWT_SECRET (committed in c8a1731),
+    then GET /api/notes/10 with only that token (jwt/forge_hs256.py)
+  token signed with the class 7 secret -> HTTP 200
+  body: {"class_id": 1, "class_name": "Mathematics", "comment": "Very strong final exam.", "grade": 9.1, "id": 10, "student": "eve", "student_id": 10}
+
+== C. Part 3a - who the app is, and what it can reach (flaws #6, #13) =======
+$ docker compose exec -T web id
+  uid=0(root) gid=0(root) groups=0(root)
+
+$ docker compose exec -T web ls -l /app/config.env /app/backups/
+  -rw-rw-rw- 1 root root   50 Dec  1 09:57 /app/config.env
+  
+  /app/backups/:
+  total 4
+  -rwxrwxrwx 1 root root 81 Dec  1 09:57 users_backup.sql
+
+$ docker compose exec -T web cat /app/config.env /app/backups/users_backup.sql
+  DB_PASSWORD=notesapp_pg_pw_2024
+  JWT_SECRET=s3cr3t
+  -- nightly dump of users table
+  admin:admin123:admin
+  prof.turing:teach123:teacher
+
+$ docker compose exec -T web ls -l /var/run/docker.sock
+  srw-rw---- 1 root root 0 Dec  1 09:52 /var/run/docker.sock
+
+$ docker compose exec -T web ls /host
+  LICENSE
+  README.md
+  crack
+  db
+  docker-compose.https.yml
+  docker-compose.https.yml.example
+  docker-compose.local.yml
+  docker-compose.yml
+  docs
+  eve.jar
+  jwt
+  nginx
+  teacher.jar
+  web
+
+[the project mount includes the real secrets file - checked, contents never printed]
+$ docker compose exec -T web sh -c 'ls -l /host/.env && test -r /host/.env && echo "readable from inside the container: yes"'
+  -rw------- 1 root root 218 Oct 22 14:13 /host/.env
+  readable from inside the container: yes
+
+[database port]
+$ docker compose port db 5432
+  0.0.0.0:5432
+
+  => the app is root; two password files are open to every user (rw-rw-rw-, rwxrwxrwx);
+     the laptop's Docker socket and the whole project folder (with .env) are mounted;
+     PostgreSQL listens on every interface. We stop at ls: the socket is never used.

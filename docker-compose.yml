@@ -4,12 +4,13 @@ services:
     environment:
       POSTGRES_DB: notesapp
       POSTGRES_USER: notesapp
-      POSTGRES_PASSWORD: notesapp_pg_pw_2024
+      # Flaw #12 fix: only the NAME of the secret lives in Git; the value is in .env.
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env first}
     volumes:
       - pgdata:/var/lib/postgresql/data
       - ./db/init.sql:/docker-entrypoint-initdb.d/init.sql:ro
-    ports:
-      - "5432:5432"
+    # No published port: the app reaches PostgreSQL on Docker's internal network,
+    # so the database has no door to the outside (optional step of class 12).
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U notesapp -d notesapp"]
       interval: 3s
@@ -22,9 +23,12 @@ services:
       DB_HOST: db
       DB_NAME: notesapp
       DB_USER: notesapp
-      POSTGRES_PASSWORD: notesapp_pg_pw_2024
-      JWT_SECRET: "Q7O4FL_MxrAEen-OcGpr03U_vioZI1jAwUy8ID45uA0"
-      SECRET_KEY: dev-session-key
+      # Flaw #12 fix: names only - the values live in .env, which is never committed.
+      # The old values are still readable in git history, so they were rotated
+      # (new values, ALTER USER on the database), not just deleted.
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env first}
+      JWT_SECRET: ${JWT_SECRET:?Set JWT_SECRET in .env first}
+      SECRET_KEY: ${SECRET_KEY:?Set SECRET_KEY in .env first}
       NOTESAPP_COMMENT_KEY: ${NOTESAPP_COMMENT_KEY:?Set NOTESAPP_COMMENT_KEY in .env first}
       NOTESAPP_EXPORT_HMAC_KEY: ${NOTESAPP_EXPORT_HMAC_KEY:?Set NOTESAPP_EXPORT_HMAC_KEY in .env first}
     ports:
@@ -32,11 +36,8 @@ services:
     depends_on:
       db:
         condition: service_healthy
-    # Flaw #13: the container runs as root (see Dockerfile) and mounts more than it
-    # needs - the host Docker socket and the whole project tree are exposed to it.
-    volumes:
-      - /var/run/docker.sock:/var/run/docker.sock
-      - .:/host
+    # Flaw #13 fix: no volumes. A grades app needs neither the host's Docker socket
+    # (a door to the whole Docker engine) nor the project folder (which holds .env).
 
 volumes:
   pgdata:
