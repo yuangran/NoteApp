@@ -23,6 +23,7 @@ admin manages users and classes.
 | Class 10: stored XSS fix | [Escaped grade comments](docs/submission/class-10/NotesApp_Stored_XSS_Fix.md), [PDF](docs/submission/class-10/NotesApp_Stored_XSS_Fix.pdf) |
 | Class 11: CSRF fix | [Per-session CSRF token](docs/submission/class-11/NotesApp_CSRF_Fix.md), [PDF](docs/submission/class-11/NotesApp_CSRF_Fix.pdf) |
 | Class 12: secrets, permissions and Docker | [Rotated secrets and a non-root container](docs/submission/class-12/NotesApp_Secrets_Least_Privilege.md), [PDF](docs/submission/class-12/NotesApp_Secrets_Least_Privilege.pdf) |
+| Class 13: login rate limiting | [Count the tries (brute force and spraying)](docs/submission/class-13/NotesApp_Rate_Limiting.md), [PDF](docs/submission/class-13/NotesApp_Rate_Limiting.pdf) |
 
 Report folders are indexed in [docs/submission/README.md](docs/submission/README.md).
 

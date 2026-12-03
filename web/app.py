@@ -215,12 +215,48 @@ def index():
     return redirect(url_for("login"))
 
 
+# --- Login attempt counter (flaw #5 fix: no rate limiting) --------------------
+# A wrong password costs Eve nothing, so she can send thousands. The server must
+# COUNT the wrong tries and, after a few of them, refuse to even check for one
+# minute (429 Too Many Requests). Argon2 (class 5) only slows an OFFLINE attacker
+# who stole the hashes; against the live /login door, only the server can slow
+# her down. The counters live in memory (one process, one worker), so a restart
+# forgets them - enough to make guessing slow and visible, not to stop it.
+MAX_TRIES = 5        # wrong tries allowed for one account...
+MAX_TRIES_IP = 20    # ...and for one address (many people can share one address)
+WINDOW = 60          # ...in this many seconds
+
+
+_tries = {}          # key -> timestamps of the recent wrong tries
+
+
+def recent_tries(key):
+    """Wrong tries for this key in the last WINDOW seconds (older ones are forgotten)."""
+    now = time.time()
+    _tries[key] = [t for t in _tries.get(key, []) if now - t < WINDOW]
+    return _tries[key]
+
+
 @app.route("/login", methods=["GET", "POST"])
 def login():
     error = None
     if request.method == "POST":
         username = request.form.get("username", "")
         password = request.form.get("password", "")
+        # Flaw #5 fix: look at the counter BEFORE checking the password. Five
+        # wrong tries for this account in the last minute? The server does not
+        # even read the password - it answers 429 and returns right away.
+        user_key = "user:" + username
+        ip_key = "ip:" + request.remote_addr
+        # The per-account counter alone does not see Eve walking from door to
+        # door (password spraying): each account gets only one wrong try. A
+        # second counter, per address, catches that. Its limit is higher (20 vs
+        # 5) because a whole class can sit behind a single address.
+        if (len(recent_tries(user_key)) >= MAX_TRIES
+                or len(recent_tries(ip_key)) >= MAX_TRIES_IP):
+            log(f"login blocked username={username!r}")
+            error = "Too many attempts. Wait one minute."
+            return render_template("login.html", error=error), 429
         # Flaw #8 fix (SQL injection): parameterised query. The %s is a
         # placeholder the driver fills with `username` as *data*, never as SQL
         # grammar - so quotes, --, or UNION in the input are just characters.
@@ -264,6 +300,9 @@ def login():
             return redirect(url_for("index"))
         if not error:
             error = "Invalid credentials."
+        # Flaw #5 fix: count this wrong try on both keys so either counter can trip.
+        recent_tries(user_key).append(time.time())
+        recent_tries(ip_key).append(time.time())
         log(f"login failure username={username!r}")
     return render_template("login.html", error=error)
 

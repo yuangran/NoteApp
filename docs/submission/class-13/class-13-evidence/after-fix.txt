@@ -1,0 +1,99 @@
+================================================================
+ NotesApp Class 13 - AFTER fix (flaw #5: login rate limiting)
+ Stack: docker-compose.yml + docker-compose.local.yml (web on 127.0.0.1:8080)
+ Date:  2026-12-02 16:37:00 CET
+================================================================
+
+### Part 2 - A counter per account (MAX_TRIES=5, WINDOW=60s)
+# Brute force on admin: tries 1-5 -> 200, from try 6 the door stops answering (429).
+$ python3 guess.py admin passwords.txt
+try 196  hacker          -> 429
+try 197  michael1        -> 429
+try 198  superman1       -> 429
+try 199  qwerty12        -> 429
+try 200  1qazxsw2        -> 429
+
+200 tries in 0.6 seconds. Answers: {200: 5, 429: 195}
+Not found.
+
+# Spraying is still blind to the per-account counter: each account gets only 1 wrong try.
+# (admin shows 429 - still blocked from the brute-force run just above.)
+$ python3 spray.py teach123 users.txt
+try  33  xavier          -> 200
+try  34  yvonne          -> 200
+try  35  zack            -> 200
+
+35 accounts, one try each, in 0.4 seconds. Answers: {429: 1, 200: 30, 302: 4}
+FOUND: 4 accounts open with 'teach123': ['prof.hopper', 'prof.knuth', 'prof.lovelace', 'prof.turing']
+
+### Part 3 - A second counter per address (MAX_TRIES_IP=20)
+# All the spray traffic comes from one address, so tries 1-20 -> 200,
+# from try 21 -> 429. The teachers sit after position 20, so Eve never reaches them.
+$ python3 spray.py teach123 users.txt
+try   1  admin           -> 200
+try   2  alice           -> 200
+try   3  bob             -> 200
+try   4  carol           -> 200
+try   5  dave            -> 200
+try   6  emma            -> 200
+try   7  eve             -> 200
+try   8  frank           -> 200
+try   9  grace           -> 200
+try  10  heidi           -> 200
+try  11  ivan            -> 200
+try  12  judy            -> 200
+try  13  liam            -> 200
+try  14  lucas           -> 200
+try  15  mallory         -> 200
+try  16  mia             -> 200
+try  17  niaj            -> 200
+try  18  noah            -> 200
+try  19  nora            -> 200
+try  20  olivia          -> 200
+try  21  peggy           -> 429
+try  22  prof.hopper     -> 429
+try  23  prof.knuth      -> 429
+try  24  prof.lovelace   -> 429
+try  25  prof.turing     -> 429
+try  26  quentin         -> 429
+try  27  rupert          -> 429
+try  28  sybil           -> 429
+try  29  trent           -> 429
+try  30  ursula          -> 429
+try  31  victor          -> 429
+try  32  wendy           -> 429
+try  33  xavier          -> 429
+try  34  yvonne          -> 429
+try  35  zack            -> 429
+
+35 accounts, one try each, in 0.3 seconds. Answers: {200: 20, 429: 15}
+FOUND: 0 accounts open with 'teach123': []
+
+### Part 4 - Prove it, and see the price
+# 4a. Empty the counters: they live in memory, a restart forgets them.
+$ docker compose restart web
+restarted
+
+# 4b. A real login still works (alice / alicepw):
+$ curl ... username=alice&password=alicepw   -> 302   (expect 302)
+
+# 4c. Now the price. Eve brute-forces alice (her password is NOT in the list):
+$ python3 guess.py alice passwords.txt
+try 200  1qazxsw2        -> 429
+
+200 tries in 0.5 seconds. Answers: {200: 5, 429: 195}
+Not found.
+# Then the REAL alice comes with the RIGHT password:
+$ curl ... username=alice&password=alicepw   -> 429   (Eve locked alice out!)
+# Bob is not touched (per-account counter trips at 5 before the per-address one fills):
+$ curl ... username=bob&password=bobpw       -> 302   (expect 302)
+
+# What the app wrote this time:
+$ docker compose exec web grep 'login blocked' /var/log/notesapp/app.log | tail -n 3
+2026-12-02 15:38:34 login blocked username='alice'
+2026-12-02 15:38:34 login blocked username='alice'
+2026-12-02 15:38:34 login blocked username='alice'
+
+# 4d. The lock opens by itself after WINDOW=60s (no restart needed):
+# (waited ~62s since the lockout above, then the real alice tries again)
+$ curl ... username=alice&password=alicepw   -> 302   (expect 302)
